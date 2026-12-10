@@ -1,117 +1,67 @@
-# 🎯 KPI Performance and Outlier Management in a Call Center Environment  
-### Using Dynamic Performance Targets & Six Sigma Lean Principles
+# Call-center AHT: dynamic targets and what they really measure
+
+**SQL project.** A SQL Server pipeline that sets fair Average Handling Time (AHT) goals per skill and gives each agent a personal target for next month, using IQR outlier removal and Six Sigma control limits. A final validation step then tests whether those targets point at real performance differences.
+
+**Tools:** SQL Server (T-SQL) · DuckDB · window functions · `PERCENTILE_CONT` · CTEs · Python for charts
 
 ---
 
-## 📘 Overview
+## Key findings
 
-This SQL project automates **AHT (Average Handling Time)** performance tracking and **dynamic target generation** using **statistical modeling, percentile-based goals, and Six Sigma concepts**.
+Sample dataset: 20,000 daily records for 100 agents across 5 skills, January to October 2024.
 
-The process ensures that call center performance targets are fair, data-driven, and adaptable to each agent’s or skill’s performance profile.
+1. **The goals, not the agents, explain the gap.** Every skill takes about 450 seconds per call, but the goals range from 300 to 500 seconds. Attainment runs from 0.67 on skill 128 to 1.10 on skill 43, purely because of which goal applies. Overall attainment is 0.89.
+2. **Median-based goals would fix it.** The dynamic goal (the median agent's AHT per skill) comes out at 449–453 seconds for every skill, which puts every skill at about 1.00 attainment.
+3. **Monthly bands mostly measure luck.** Agents flagged "far below" average 0.80 attainment, then 0.90 the next month, before any new target takes effect. "On target" agents fall from 0.99 to 0.89. Only 13% of "far below" agents are still far below a month later, less than the 16% you'd expect by chance, and 82 of the 100 agents are flagged "far below" at least once.
 
----
+![Goals vs actual AHT per skill](results/1_goals_vs_actual.png)
 
-## ⚙️ Step 1: Assigning a Baseline Performance Target
+## Recommendation
 
-The first step involves setting a **performance target** for each employee, skill, or business line using a **50% inlier (median)** approach.  
-This provides a balanced target that isn’t skewed by extreme high or low performers.
+1. **Reset the skill goals first.** Use the median agent's AHT per skill (step 1 of the pipeline). This removes the biggest source of unfair attainment differences at no cost.
+2. **Don't set individual targets from a single month.** Month-to-month changes are dominated by random variation (regression to the mean), so a target system would take credit for improvements that happen anyway and penalise agents for bad luck.
+3. **Only coach agents who are behind repeatedly**, for example below the control limit in 2 of the last 3 months, and re-run the validation step (step 6) after each change.
 
-### 🧮 Logic:
-- Calculate **AHT performance over the past 6 months**.
-- Group data by **Employee** and **SkillID**.
-- Filter only employees with **tenure ≥ 90 days**.
-- Use `PERCENTILE_CONT(0.5)` to find the **median AHT** for each skill.
+## How the method works
 
-This median represents the **“optimal achievable”** AHT target for each skill group.
+![Monthly bands](results/2_monthly_bands.png)
 
----
+| Step | What it does | SQL techniques |
+|---|---|---|
+| 1. Dynamic goal per skill | Each agent's AHT per skill, then the median agent per skill | `PERCENTILE_CONT(0.5)` window function |
+| 2. Monthly attainment | Goal time ÷ actual time per agent per month, from totals so busy days count more | `GROUP BY`, a computed `MonthStart` column |
+| 3. Monthly limits | IQR fences remove outliers, then mean, standard deviation and control limits (±2σ if the 6σ spread ≥ 1, otherwise ±1σ) | `PERCENTILE_CONT(0.25/0.75)`, `STDEV`, CTEs |
+| 4. Next month's targets | Bands: on target (> 0.95, no change), above average (−5% max), below average (−15% max), far below the lower control limit (−30% max) | `CASE`, `DENSE_RANK()`, `DATEADD` |
+| 5. Final output | Every daily row with the target that applies that month | `LEFT JOIN` on agent and month |
+| 6. Validation | Each band's attainment this month vs. next month | Self-join on agent and following month |
 
-## ⚡ Step 2: Creating Dynamic AHT Goals
+Attainment = goal handling time ÷ actual handling time. 1.00 is exactly on goal; above 1 is faster than goal.
 
-A static AHT target doesn’t reflect operational complexity — different skills require different handling times.  
-To solve this, the code calculates a **Dynamic AHT Goal** for each employee and skill.
+![Regression to the mean](results/3_regression_to_mean.png)
 
-### 📈 KPI Defined:
-**AHT Attainment = AHT Goal / Actual AHT**
+## Repository
 
-This measures how close each agent’s performance is to the expected benchmark.
+```
+sql/aht_analysis.sql          SQL Server version: the full pipeline, steps 0–6
+sql/aht_analysis_duckdb.sql   the same logic for DuckDB (runs with no database server)
+run_analysis.py               runs the DuckDB version, saves results/ and the charts
+data/AHT_data.csv             the sample dataset
+results/                      output tables (CSV) and charts (PNG)
+```
 
-### 🧩 Key Fields Used:
-| Field | Description |
-|--------|-------------|
-| `Date` | Date of performance record |
-| `Employee` | Unique agent identifier |
-| `SkillID` | Identifier for skill, language, or support group |
-| `Calls` | Total interactions handled |
-| `TotalHandlingTime` | Total time spent handling all calls |
-| `AHT` | Average handling time (TotalHandlingTime / Calls) |
-| `AHTGOAL` | Target AHT based on skill-level median |
+## Run it
 
----
+**Quickest, no database needed:**
 
-## 📊 Step 3: Calculating Weekly & Monthly Attainment
+```bash
+pip install -r requirements.txt
+python run_analysis.py
+```
 
-Using **SQL Window Functions**, the script computes:
+**SQL Server:** open `sql/aht_analysis.sql` in SQL Server Management Studio or Azure Data Studio, change the file path in the `BULK INSERT` statement to where `data/AHT_data.csv` is, and run it. Needs SQL Server 2016 or later.
 
-- `AHT Attainment_WeeklyPerSkill` → aggregated at skill-week level  
-- `AHTATT` → weekly per employee  
-- `AHT_Attainment_Month` → monthly per employee
+## Notes
 
-This ensures the KPI is comparable both across time and teams.
-
----
-
-## 🧹 Step 4: Outlier Detection using IQR
-
-To improve accuracy, statistical **outliers** are removed using the **Interquartile Range (IQR)** method.
-
-```sql
-(Q3 - Q1) AS IQR,
-(Q3 + 1.5 * IQR) AS UpperBound,
-(Q1 - 1.5 * IQR) AS LowerBound
-
----
-
-## 🧠 Step 5: Statistical Control & Six Sigma Logic
-
-For the filtered data, monthly mean and standard deviation are calculated:
-
-AVG(AHTATT) AS MeanATT,
-STDEV(AHTATT) AS StdDevATT
-
----
-
-## 🧩 Step 6: Dynamic Target Recalibration
-
-Once statistical ranges are defined, the script dynamically recalculates new AHT targets for each agent, based on how far they are from the average performance.
-
-🚀 Key Logic:
-
-If AHT_Attainment_Month > 0.95 → No new target (already performing well)
-
-If below LSS → Big improvement needed → target adjusted more aggressively
-
-If between LSS and Mean → Moderate target reduction
-
-If between Mean and 0.95 → Small incremental target reduction
-
-CASE 
-    WHEN AHT_Attainment_Month <= LSS THEN ...
-    WHEN AHT_Attainment_Month BETWEEN LSS AND MeanATT THEN ...
-    WHEN AHT_Attainment_Month BETWEEN MeanATT AND 0.95 THEN ...
-END
-
-
-🏆 Step 7: Final Output
-
-The final result provides a ranked performance view per month:
-This dataset enables supervisors and analysts to track continuous improvement across skills and individuals.
-
-🧰 Technologies Used
-
-Microsoft SQL Server (T-SQL)
-BULK INSERT for CSV ingestion
-Window Functions (SUM() OVER, AVG() OVER, STDEV() OVER)
-PERCENTILE_CONT() for median calculation
-IQR filtering for outlier removal
-Six Sigma-based dynamic control limits
+- October 2024 has only 4 days of data. Its limits are noisy and it is left out of the validation step.
+- The dataset is a sample; findings describe this sample, and the validation step is the part worth re-running on any real data.
+- A companion project repeats the analysis in Python with pandas: [AHT-Analysis-with-Python-Pandas](https://github.com/nikostzam/AHT-Analysis-with-Python-Pandas).

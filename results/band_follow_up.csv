@@ -1,0 +1,5 @@
+Band,AgentMonths,AttainmentThisMonth,AttainmentNextMonth,Change,ShareSameBandNextMonth
+Far below,124,0.801,0.897,0.095,0.13
+Below average,289,0.86,0.89,0.03,0.34
+Above average,255,0.918,0.889,-0.028,0.3
+On target,132,0.989,0.888,-0.102,0.14
